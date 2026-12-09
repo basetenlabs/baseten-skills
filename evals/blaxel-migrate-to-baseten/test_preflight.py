@@ -5,6 +5,7 @@ import hashlib
 import inspect
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -150,6 +151,9 @@ def plan_args(**over) -> argparse.Namespace:
         cpu=None,
         region=None,
         plain_env=[],
+        env_file=None,
+        env_from_env=[],
+        allow_missing_envs=False,
         max_age=None,
         idle_ttl=None,
         expires_at=None,
@@ -511,7 +515,7 @@ class InspectSandboxTest(unittest.TestCase):
 
 class BuildPlanAndSecurityTest(unittest.TestCase):
     def test_payload_and_external_id(self):
-        plan = ms.build_plan(sandbox_json(diskPercent=60), plan_args())
+        plan = ms.build_plan(sandbox_json(diskPercent=60), plan_args(), workspace="acme-ws")
         p = plan["payload"]
         self.assertEqual(p["name"], "demo-box")
         self.assertEqual(p["image"], "baseten/base-image:latest")
@@ -522,7 +526,15 @@ class BuildPlanAndSecurityTest(unittest.TestCase):
         self.assertEqual(p["ports"], [{"name": "web", "target": 3000, "protocol": "HTTP"}])
         self.assertEqual(p["envs"], [{"name": "APP_MODE", "value": "demo", "secret": True}])
         self.assertEqual(plan["read_inside"], ["API_TOKEN"])
-        self.assertEqual(p["labels"], {"app": "demo", "migrated-from": "blaxel"})
+        self.assertEqual(
+            p["labels"],
+            {
+                "app": "demo",
+                "migrated-from": "blaxel",
+                "migrated-source-sandbox": "Demo_Box",
+                "migrated-source-workspace": "acme-ws",
+            },
+        )
         self.assertEqual(p["lifecycle"]["expiration_policies"], [{"type": "TTL_IDLE", "value": "30m", "action": "DELETE"}])
         self.assertEqual(p["filesystem"], {"max_memory_usage": "60%"})
         self.assertEqual(plan["errors"], [])
@@ -624,42 +636,90 @@ class BuildPlanAndSecurityTest(unittest.TestCase):
         self.assertIn("Running processes (web)", text)
 
     def test_copy_quotes_paths_cleans_up_and_fails_on_mismatch(self):
-        data = b"payload"
-        good = hashlib.sha256(data).hexdigest()
+        tree = {
+            "/srv/my dir": {
+                "path": "/srv/my dir",
+                "files": [
+                    {"path": "/srv/my dir/a.txt", "name": "a.txt", "permissions": "644"},
+                    {"path": "/srv/my dir/run.sh", "name": "run.sh", "permissions": "755"},
+                ],
+                "subdirectories": [{"path": "/srv/my dir/sub", "name": "sub"}],
+            },
+            "/srv/my dir/sub": {
+                "path": "/srv/my dir/sub",
+                "files": [{"path": "/srv/my dir/sub/b.bin", "name": "b.bin", "permissions": "600"}],
+                "subdirectories": [],
+            },
+            "/srv": {
+                "path": "/srv",
+                "files": [
+                    {"path": "/srv/1.txt", "name": "1.txt", "permissions": "644"},
+                    {"path": "/srv/2.txt", "name": "2.txt", "permissions": "644"},
+                    {"path": "/srv/3.txt", "name": "3.txt", "permissions": "644"},
+                ],
+                "subdirectories": [],
+            },
+        }
+        blobs = {
+            "/srv/my dir/a.txt": b"alpha",
+            "/srv/my dir/run.sh": b"#!/bin/sh\necho hi\n",
+            "/srv/my dir/sub/b.bin": b"\x00\x01\x02",
+            "/srv/1.txt": b"1",
+            "/srv/2.txt": b"2",
+            "/srv/3.txt": b"3",
+        }
 
-        class RT:
-            def __init__(self, sha, files):
-                self.sha = sha
-                self.files = files
+        class SrcRT:
+            def __init__(self):
                 self.cmds = []
 
             def exec(self, cmd, timeout_s=60):
                 self.cmds.append(cmd)
-                if cmd.startswith("rm -f"):
-                    return {"exitCode": 0, "stdout": ""}
-                return {"exitCode": 0, "stdout": f"{self.sha}  /tmp/x.tgz\n{self.files}\n"}
+                raise AssertionError("copy_path must stay read-only and never exec on Blaxel")
+
+            def read_json(self, path):
+                return tree[path]
 
             def download(self, path, dest):
-                dest.write_bytes(data)
+                dest.write_bytes(blobs[path])
+
+        class DstRT:
+            def __init__(self, sha_override, files):
+                self.sha_override = sha_override
+                self.files = files
+                self.cmds = []
+                self.uploaded_sha = None
+                self.uploaded_paths = []
+
+            def exec(self, cmd, timeout_s=60):
+                self.cmds.append(cmd)
+                if "mktemp -d" in cmd:
+                    return {"exitCode": 0, "stdout": "/tmp/blaxel-migrate-abc123\n"}
+                if cmd.startswith("rm -rf"):
+                    return {"exitCode": 0, "stdout": ""}
+                sha = self.sha_override or self.uploaded_sha
+                return {"exitCode": 0, "stdout": f"{sha}  /tmp/blaxel-migrate-abc123/archive.tgz\n{self.files}\n"}
 
             def upload(self, path, src):
-                pass
+                self.uploaded_paths.append(path)
+                self.uploaded_sha = hashlib.sha256(src.read_bytes()).hexdigest()
 
         with tempfile.TemporaryDirectory() as d:
-            src = RT(good, 3)
-            dst = RT(good, 4)
+            src = SrcRT()
+            dst = DstRT(None, 4)
             ok = ms.copy_path(src, dst, "/srv/my dir", d)
-            self.assertIn("'srv/my dir'", src.cmds[0])
-            self.assertIn("find '/srv/my dir'", src.cmds[0])
-            self.assertTrue(any(c.startswith("rm -f") for c in src.cmds))
-            self.assertTrue(any(c.startswith("rm -f") for c in dst.cmds))
+            self.assertEqual(src.cmds, [])
+            self.assertEqual(dst.uploaded_paths, ["/tmp/blaxel-migrate-abc123/archive.tgz"])
+            self.assertTrue(any("mktemp -d" in c for c in dst.cmds))
+            self.assertTrue(any("'/srv/my dir'" in c for c in dst.cmds))
+            self.assertTrue(any(c == "rm -rf /tmp/blaxel-migrate-abc123" for c in dst.cmds))
             self.assertEqual((ok["files_blaxel"], ok["files_baseten"]), (3, 4))
-            bad_dst = RT("0" * 64, 3)
+            bad_dst = DstRT("0" * 64, 3)
             with self.assertRaises(RuntimeError):
-                ms.copy_path(RT(good, 3), bad_dst, "/srv", d)
-            self.assertTrue(any(c.startswith("rm -f") for c in bad_dst.cmds))
+                ms.copy_path(SrcRT(), bad_dst, "/srv", d)
+            self.assertTrue(any(c.startswith("rm -rf /tmp/blaxel-migrate-") for c in bad_dst.cmds))
             with self.assertRaises(RuntimeError):
-                ms.copy_path(RT(good, 3), RT(good, 2), "/srv", d)
+                ms.copy_path(SrcRT(), DstRT(None, 2), "/srv", d)
 
     def test_long_names_fit_baseten(self):
         name = ms.baseten_name("A" * 48 + "_tail-of-a-long-blaxel-name")
@@ -675,10 +735,17 @@ class BuildPlanAndSecurityTest(unittest.TestCase):
         class RT:
             def __init__(self):
                 self.started = []
+                self.exec_calls = []
+
+            def read_json(self, path):
+                if path == "/bl/metadata":
+                    return {"content": json.dumps({"generation": 2, "environment": {"API_TOKEN": "tok_secret_123", "BASETEN_API_KEY": "bt_should_skip"}})}
+                if path == "/proc/self/environ":
+                    return {"content": "FROM_PROC=proc_val\x00API_TOKEN=stale\x00"}
+                raise ms.HTTPError(404, "not found", path)
 
             def exec(self, cmd, timeout_s=60):
-                if "API_TOKEN" in cmd:
-                    return {"exitCode": 0, "stdout": "tok_secret_123\n"}
+                self.exec_calls.append(cmd)
                 if cmd.startswith("test -d /srv"):
                     return {"exitCode": 0, "stdout": ""}
                 if cmd.startswith("test -d /blaxel"):
@@ -688,7 +755,7 @@ class BuildPlanAndSecurityTest(unittest.TestCase):
             def processes(self):
                 return [
                     {"name": "web", "command": "python3 -m http.server 3000 --bind 0.0.0.0", "status": "running", "workingDir": "/srv"},
-                    {"name": "worker", "command": "python3 -c 'import time; time.sleep(60)'", "status": "running", "workingDir": "/blaxel"},
+                    {"name": "worker", "command": "python3 -c 'import time; time.sleep(60)'", "status": "running", "workingDir": "/blaxel", "timeout": 120},
                     {"name": "done", "command": "echo hi", "status": "completed"},
                 ]
 
@@ -705,24 +772,39 @@ class BuildPlanAndSecurityTest(unittest.TestCase):
                 return {"name": body["name"], "url": f"https://{body['name']}.preview.b10.co"}
 
         src = RT()
-        found, missing = ms.read_envs(src, ["API_TOKEN", "MISSING_KEY", "BAD-KEY!"], [])
-        self.assertEqual(found, [{"name": "API_TOKEN", "value": "tok_secret_123", "secret": True}])
-        self.assertEqual(missing, ["MISSING_KEY", "BAD-KEY!"])
+        found, missing = ms.read_envs(src, ["API_TOKEN", "FROM_PROC", "BASETEN_API_KEY", "MISSING_KEY", "BAD-KEY!"], [])
+        self.assertEqual(src.exec_calls, [])
+        self.assertEqual(
+            found,
+            [
+                {"name": "API_TOKEN", "value": "tok_secret_123", "secret": True},
+                {"name": "FROM_PROC", "value": "proc_val", "secret": True},
+            ],
+        )
+        self.assertEqual(missing, ["BASETEN_API_KEY", "MISSING_KEY", "BAD-KEY!"])
         api = FakeAPI({
             "/sandboxes/src/previews": [
                 {"metadata": {"name": "session-123"}, "spec": {"port": 8080}},
-                {"metadata": {"name": "Web_UI"}, "spec": {"port": 3000, "public": True, "requestHeaders": {"X-Secret": "****", "X-Ok": "1"}, "responseHeaders": {"Access-Control-Allow-Origin": "*"}}},
+                {"metadata": {"name": "Web_UI"}, "spec": {"port": 3000, "public": True, "requestHeaders": {"X-Ok": "1"}, "responseHeaders": {"Access-Control-Allow-Origin": "*"}}},
+                {"metadata": {"name": "Auth_API"}, "spec": {"port": 8000, "public": False, "requestHeaders": {"Authorization": "****", "X-Ok": "1"}}},
             ]
         })
         bt = FakeBT()
         created = ms.recreate_previews(api, bt, "src", "dst")
-        self.assertEqual(len(created), 1)
+        self.assertEqual(len(created), 2)
+        self.assertEqual(len(bt.previews), 1)
         self.assertEqual(bt.previews[0][1]["name"], "web-ui")
         self.assertEqual(bt.previews[0][1]["request_headers"], {"X-Ok": "1"})
+        skipped = [c for c in created if c.get("skipped")]
+        self.assertEqual(len(skipped), 1)
+        self.assertEqual(skipped[0]["name"], "auth-api")
+        self.assertEqual(skipped[0]["masked_request_headers"], ["Authorization"])
         dst = RT()
         restarted = ms.restart_running_processes(src, dst)
         self.assertEqual(len(restarted), 2)
         self.assertEqual(dst.started[0].get("workingDir"), "/srv")
+        self.assertEqual(dst.started[0].get("timeout"), 0)
+        self.assertEqual(dst.started[1].get("timeout"), 120)
         self.assertNotIn("workingDir", dst.started[1])
         self.assertIn("/blaxel", restarted[1].get("note", ""))
         self.assertIn("warning", restarted[0])
@@ -1138,6 +1220,235 @@ class BuildPlanAndSecurityTest(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ms_exit:
             ms.main(["box", "--api-key", "tok"])
         self.assertEqual(ms_exit.exception.code, 2)
+
+    def test_build_context_honors_dockerignore_and_blaxelignore(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "Dockerfile").write_text("FROM alpine\n")
+            (root / ".dockerignore").write_text("*.key\nsecrets/\n!secrets/public.txt\n")
+            (root / ".blaxelignore").write_text("creds.json\n**/private.pem\n")
+            (root / "private.key").write_text("SECRET")
+            (root / "creds.json").write_text("{}")
+            (root / "app.py").write_text("print('ok')\n")
+            (root / "secrets").mkdir()
+            (root / "secrets" / "db.txt").write_text("pw")
+            (root / "secrets" / "public.txt").write_text("pub")
+            (root / "nested").mkdir()
+            (root / "nested" / "private.pem").write_text("PEM")
+            (root / "nested" / "keep.txt").write_text("ok")
+            names = [arc for _, arc in ms.collect_build_files(root)]
+            self.assertIn("Dockerfile", names)
+            self.assertIn("app.py", names)
+            self.assertIn("nested/keep.txt", names)
+            self.assertIn("secrets/public.txt", names)
+            self.assertNotIn("private.key", names)
+            self.assertNotIn("creds.json", names)
+            self.assertNotIn("secrets/db.txt", names)
+            self.assertNotIn("nested/private.pem", names)
+
+            (root / ".dockerignore").write_text("*\n!app.py\n")
+            (root / ".blaxelignore").unlink()
+            wildcard_names = [arc for _, arc in ms.collect_build_files(root)]
+            self.assertEqual(wildcard_names, ["Dockerfile", "app.py"])
+
+    def test_verify_existing_target_blocks_collision_and_allows_matching_resume(self):
+        plan = ms.build_plan(sandbox_json(), plan_args(baseten_volume="vol:/data"), workspace="ws-a")
+
+        class FakeBT:
+            def __init__(self, existing):
+                self.existing = existing
+
+            def get(self, path):
+                return self.existing
+
+        self.assertIsNone(ms.verify_existing_target(FakeBT(None), plan))
+        self.assertIsNone(ms.verify_existing_target(FakeBT({"status": "TERMINATED"}), plan))
+
+        matching = {
+            "status": "DEPLOYED",
+            "region": "us-pdx-1",
+            "memory": 4096,
+            "image": "registry.baseten.co/baseten/base-image:latest",
+            "volumes": [{"name": "vol", "mount_path": "/data", "read_only": False}],
+            "labels": {
+                "migrated-from": "blaxel",
+                "migrated-source-sandbox": "Demo_Box",
+                "migrated-source-workspace": "ws-a",
+            },
+        }
+        self.assertEqual(ms.verify_existing_target(FakeBT(matching), plan), matching)
+
+        for mutated in (
+            {**matching, "labels": {"app": "unrelated"}},
+            {**matching, "labels": {**matching["labels"], "migrated-source-workspace": "ws-b"}},
+            {**matching, "labels": {**matching["labels"], "migrated-source-sandbox": "Other_Box"}},
+            {**matching, "region": "eu-fra-1"},
+            {**matching, "memory": 8192},
+            {**matching, "image": "baseten/node:latest"},
+            {**matching, "volumes": []},
+        ):
+            with self.assertRaises(ms.PreApplyError):
+                ms.verify_existing_target(FakeBT(mutated), plan)
+
+    def test_rejects_baseten_api_key_in_all_env_paths(self):
+        sb = sandbox_json(
+            envs=[
+                {"name": "APP_MODE", "value": "demo"},
+                {"name": "BASETEN_API_KEY", "value": "plain_key"},
+                {"name": "API_TOKEN", "value": "${secrets.API_TOKEN}"},
+            ]
+        )
+        plan = ms.build_plan(sb, plan_args())
+        self.assertEqual([e["name"] for e in plan["payload"]["envs"]], ["APP_MODE"])
+        self.assertEqual(plan["read_inside"], ["API_TOKEN"])
+        self.assertEqual(plan["rejected_envs"], ["BASETEN_API_KEY"])
+        self.assertTrue(any("BASETEN_API_KEY" in m for m in plan["not_moved"]))
+
+        sb_masked = sandbox_json(envs=[{"name": "BASETEN_API_KEY", "value": "****"}])
+        plan_masked = ms.build_plan(sb_masked, plan_args())
+        self.assertEqual(plan_masked["read_inside"], [])
+        self.assertNotIn("envs", plan_masked["payload"])
+        self.assertEqual(plan_masked["rejected_envs"], ["BASETEN_API_KEY"])
+
+        with tempfile.TemporaryDirectory() as d:
+            envf = Path(d) / ".env"
+            envf.write_text("BASETEN_API_KEY=leak\nAPI_TOKEN=supplied\n")
+            plan_file = ms.build_plan(sandbox_json(), plan_args(env_file=str(envf)))
+            self.assertTrue(any("BASETEN_API_KEY" in e for e in plan_file["errors"]))
+            self.assertEqual(plan_file["read_inside"], [])
+
+        plan_from_env = ms.build_plan(sandbox_json(), plan_args(env_from_env=["BASETEN_API_KEY"]))
+        self.assertTrue(any("BASETEN_API_KEY" in e for e in plan_from_env["errors"]))
+
+    def test_rejects_copy_overlapping_readonly_baseten_volume(self):
+        for bad_copy in ("/data", "/data/sub", "/"):
+            if bad_copy == "/":
+                continue
+            plan = ms.build_plan(sandbox_json(), plan_args(baseten_volume="vol:/data:ro", copy=[bad_copy]))
+            self.assertTrue(any("overlaps read-only volume mount /data" in e for e in plan["errors"]), plan["errors"])
+        parent_copy = ms.build_plan(sandbox_json(), plan_args(baseten_volume="vol:/data/sub:ro", copy=["/data"]))
+        self.assertTrue(any("overlaps read-only volume mount /data/sub" in e for e in parent_copy["errors"]))
+        sibling = ms.build_plan(sandbox_json(), plan_args(baseten_volume="vol:/data:ro", copy=["/data2", "/work"]))
+        self.assertEqual(sibling["errors"], [])
+        writable = ms.build_plan(sandbox_json(), plan_args(baseten_volume="vol:/data:rw", copy=["/data"]))
+        self.assertEqual(writable["errors"], [])
+
+    def test_masked_preview_headers_reported_in_dry_run_and_apply(self):
+        api = FakeAPI({
+            "/sandboxes/demo-box/previews": [
+                {"metadata": {"name": "auth-api"}, "spec": {"port": 8000, "public": False, "requestHeaders": {"Authorization": "****"}}},
+                {"metadata": {"name": "web"}, "spec": {"port": 3000, "public": True, "responseHeaders": {"X-Sig": "****"}}},
+            ]
+        })
+        args = plan_args(sandbox="demo-box", previews=True)
+        plan = ms.build_plan(sandbox_json(), args)
+        out = "\n".join(ms.not_carried_over({}, plan, args, api, None))
+        self.assertIn("Preview masked request headers (auth-api: Authorization)", out)
+        self.assertIn("Preview masked response headers (web: X-Sig)", out)
+
+    def test_apply_requires_resolved_envs_or_explicit_allow_missing_envs(self):
+        sb_no_url = sandbox_json()
+        sb_no_url["metadata"].pop("url", None)
+
+        orig_auth = pf.resolve_blaxel_auth
+        orig_api = pf.BlaxelAPI
+        orig_bt = ms.Baseten
+        orig_bt_key = os.environ.get("BASETEN_API_KEY")
+        created_payloads = []
+
+        class StubAPI:
+            def __init__(self, ws, key):
+                self.workspace = ws
+
+            def get(self, path, optional=False):
+                if path == "/sandboxes/demo-box":
+                    return sb_no_url
+                return []
+
+        class StubBT:
+            def __init__(self, key, team=None):
+                pass
+
+            def get(self, path):
+                return None
+
+            def create(self, payload):
+                created_payloads.append(payload)
+                return {"name": payload["name"], "url": "https://sb.b10.co", "status": "DEPLOYED", "labels": payload["labels"]}
+
+            def headers(self):
+                return {}
+
+        try:
+            pf.resolve_blaxel_auth = lambda ws=None: ("ws-test", "bl-tok")
+            pf.BlaxelAPI = StubAPI
+            ms.Baseten = StubBT
+            os.environ["BASETEN_API_KEY"] = "test-key"
+
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                rc = ms.main(["demo-box", "--apply"])
+            self.assertEqual(rc, 2)
+            self.assertIn("API_TOKEN", err_buf.getvalue())
+            self.assertIn("--allow-missing-envs", err_buf.getvalue())
+            self.assertEqual(created_payloads, [])
+
+            out_buf = io.StringIO()
+            with contextlib.redirect_stdout(out_buf):
+                rc_allow = ms.main(["demo-box", "--apply", "--allow-missing-envs"])
+            self.assertEqual(rc_allow, 0)
+            self.assertIn("WARNING: omitted unresolved source env vars (--allow-missing-envs): API_TOKEN", out_buf.getvalue())
+            self.assertEqual(len(created_payloads), 1)
+
+            with tempfile.TemporaryDirectory() as d:
+                envf = Path(d) / "secrets.env"
+                envf.write_text("API_TOKEN=supplied_secret\n")
+                out_buf2 = io.StringIO()
+                with contextlib.redirect_stdout(out_buf2):
+                    rc_file = ms.main(["demo-box", "--apply", "--env-file", str(envf), "--json"])
+                self.assertEqual(rc_file, 0)
+                parsed = json.loads(out_buf2.getvalue())
+                self.assertNotIn("unread_envs", parsed)
+                env_map = {e["name"]: e["value"] for e in created_payloads[-1]["envs"]}
+                self.assertEqual(env_map["API_TOKEN"], "supplied_secret")
+        finally:
+            pf.resolve_blaxel_auth = orig_auth
+            pf.BlaxelAPI = orig_api
+            ms.Baseten = orig_bt
+            if orig_bt_key is None:
+                os.environ.pop("BASETEN_API_KEY", None)
+            else:
+                os.environ["BASETEN_API_KEY"] = orig_bt_key
+
+    def test_yaml_manifest_indentless_volumes_sequence(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "sandbox.yaml").write_text(
+                "apiVersion: blaxel.ai/v1alpha1\n"
+                "kind: Sandbox\n"
+                "metadata:\n"
+                "  name: indentless-sb\n"
+                "spec:\n"
+                "  volumes:\n"
+                "  - name: v1\n"
+                "    mountPath: /data1\n"
+                "  - name: v2\n"
+                "    mountPath: /data2\n"
+                "  - name: tmp\n"
+                "    type: ephemeral\n"
+                "    mountPath: /scratch\n"
+                "  drives:\n"
+                "  - name: shared\n"
+                "  network:\n"
+                "    allowedDomains:\n"
+                "    - pypi.org\n"
+            )
+            scan = pf.scan_code(root)
+            ids = set(scan["findings"])
+            self.assertIn("multi-volume", ids)
+            self.assertIn("ephemeral-volumes", ids)
+            self.assertIn("drives", ids)
+            self.assertIn("network-policy", ids)
 
 
 if __name__ == "__main__":

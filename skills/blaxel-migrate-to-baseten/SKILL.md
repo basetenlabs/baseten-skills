@@ -139,7 +139,7 @@ python3 scripts/migrate_sandbox.py <BLAXEL_SANDBOX> \
   [--team <TEAM_ID>] \
   [--image <REF> | --build-image <DOCKERFILE_DIR>] \
   [--region <REGION>] [--cpu <N>] \
-  [--plain-env KEY] \
+  [--plain-env KEY] [--env-file PATH] [--env-from-env KEY] [--allow-missing-envs] \
   [--max-age 7d] [--idle-ttl 24h] [--expires-at 2026-12-31T00:00:00Z] \
   [--baseten-volume <VOL_NAME>:<MOUNT_PATH>[:ro]] \
   [--copy <ABS_PATH>] \
@@ -148,7 +148,8 @@ python3 scripts/migrate_sandbox.py <BLAXEL_SANDBOX> \
 
 Review the dry-run plan and the "Not carried over to Baseten by this run" block with the user, confirm how they want to
 handle every listed gap and any missing flags (`--build-image` or `--image` for custom templates, `--copy` for files,
-`--baseten-volume` for persistent data, `--previews`, `--restart-processes`, `--plain-env`, `--team`), then apply:
+`--baseten-volume` for persistent data, `--previews`, `--restart-processes`, `--plain-env`, `--env-file` /
+`--env-from-env`, `--team`), then apply:
 
 ```bash
 python3 scripts/migrate_sandbox.py <BLAXEL_SANDBOX> ... --apply
@@ -156,14 +157,21 @@ python3 scripts/migrate_sandbox.py <BLAXEL_SANDBOX> ... --apply
 
 What `--apply` does:
 
-1. Reads any Blaxel-masked env var values inside the running Blaxel sandbox (`printenv`) without printing them.
-2. Optionally builds a custom image (`--build-image DIR`) and/or creates/reuses one Baseten sandbox volume
-   (`--baseten-volume`, sized to match the source Blaxel volume when mounted at the same path).
-3. Creates the Baseten sandbox idempotently (`create_if_not_exists: true`) and waits for `DEPLOYED`.
-4. Streams each `--copy <ABS_PATH>` directory via quoted `tar.gz`, verifies SHA-256 and file count on both sides, and
-   cleans up temporary archives.
-5. Recreates non-session previews (`--previews`, noting private preview tokens must be newly issued) and restarts
-   running processes (`--restart-processes`, warning if any command binds to `0.0.0.0` instead of `$HOST`).
+1. Verifies any existing target Baseten sandbox matches the source workspace, sandbox provenance, and planned
+   configuration before resuming (refusing unrelated collisions instead of overwriting), then resolves Blaxel-masked env
+   var values read-only via the sandbox filesystem API (or from `--env-file` / `--env-from-env`) without logging secrets
+   and refuses to proceed if any masked var cannot be resolved unless `--allow-missing-envs` is passed.
+2. Optionally builds a custom image (`--build-image DIR`, honoring `.dockerignore` and `.blaxelignore`) and/or
+   creates/reuses one Baseten sandbox volume (`--baseten-volume`, sized to match the source Blaxel volume when mounted
+   at the same path).
+3. Creates the Baseten sandbox idempotently (`create_if_not_exists: true`) with provenance labels and waits for
+   `DEPLOYED`.
+4. Reads each `--copy <ABS_PATH>` path read-only from Blaxel (no writes on Blaxel), uploads into a private temporary
+   directory on Baseten, verifies SHA-256 and file count, and cleans up destination staging.
+5. Recreates non-session previews (`--previews`, skipping previews with masked `requestHeaders` so auth headers are not
+   silently dropped, and noting private preview tokens must be newly issued) and restarts running processes
+   (`--restart-processes`, preserving source timeouts or setting `timeout: 0` for indefinite servers, and warning if any
+   command binds to `0.0.0.0` instead of `$HOST`).
 
 If `--apply` is interrupted partway, re-run the exact same command; creation is idempotent.
 

@@ -478,8 +478,9 @@ def s04():
     )
     (proj / "blaxel.toml").write_text(f'name = "{name}"\ntype = "sandbox"\n\n[runtime]\nmemory = 2048\n')
     t = time.time()
-    p = run(["bl", "deploy", "--yes", "--wait"], "bl_deploy", cwd=proj)
     made["blaxel"].append(("sandboxes", name))
+    made["blaxel"].append(("images/sandbox", name))
+    p = run(["bl", "deploy", "--yes", "--wait"], "bl_deploy", cwd=proj)
     if p.returncode != 0:
         raise RuntimeError("bl deploy failed: " + (p.stdout + p.stderr)[-800:])
     sb = wait_deployed(name, t, 900)
@@ -491,9 +492,13 @@ def s04():
     refuse = run(skill_cmd("migrate_sandbox.py") + [name, "--to", dst, *TEAM_ARGS, "--copy", "/work", "--apply"], "migrate_apply_no_image")
     check("refuses_without_image", refuse.returncode == 2 and "--build-image" in refuse.stderr, refuse.stderr.strip()[:200])
     check("plan_says_rebuild", "rebuild it on Baseten" in plan0.stdout)
+    planned_img = ms.image_name_for(result["blaxel_image"] or name)
+    made["images"].append(planned_img)
     plan, applied = migrate(name, dst, "--copy", "/work", "--build-image", proj)
     quote_plan(plan)
-    made["images"].append(applied.get("image_built", "").split(":")[0].split("/")[-1] or ms.image_name_for(result["blaxel_image"] or name))
+    built_img = applied.get("image_built", "").split(":")[0].split("/")[-1]
+    if built_img:
+        made["images"].append(built_img)
     brt = bt_rt(dst)
     check("marker_on_baseten", marker in sh(brt, "cat /opt/marker.txt"))
     check("files_on_baseten", "app state" in sh(brt, "cat /work/state.txt"))
@@ -512,9 +517,9 @@ def s05():
     preflight_live([src])
     bare = run(skill_cmd("migrate_sandbox.py") + [src, "--to", dst, *TEAM_ARGS], "migrate_plan_without_flags")
     check("volume_not_dropped_silently", f"Blaxel volume {vname} at /data: its files are not copied" in bare.stdout)
+    made["volumes"].append(bvol)
     plan, applied = migrate(src, dst, "--copy", "/data", "--baseten-volume", f"{bvol}:/data")
     quote_plan(plan)
-    made["volumes"].append(bvol)
     check("volume_created_same_size", (applied.get("volume") or {}).get("created") and (applied.get("volume") or {}).get("size_mi") == 1024)
     check("files_identical", tree_sum(bt_rt(dst), "/data") == before)
     payload = json.loads((OUT / "migrate_result.json").read_text())["plan"]
@@ -932,6 +937,47 @@ finally:
             cleaned.append(f"image {name}: DELETE FAILED")
     if BROKERING and WS:
         cleaned.append(f"blaxel workspace {WS}: {delete_throwaway_workspace(WS, KEY)}")
+    elif WS and KEY and made["blaxel"]:
+        bl_items = list(dict.fromkeys(made["blaxel"]))
+        primary_kinds = {"sandboxes", "jobs", "functions", "agents"}
+        primary = [item for item in bl_items if item[0] in primary_kinds]
+        secondary = [item for item in bl_items if item[0] not in primary_kinds]
+        for kind, name in primary:
+            try:
+                ms.request("DELETE", f"{API}/{kind}/{name}", H, timeout=60)
+                cleaned.append(f"blaxel {kind}/{name}: deleted")
+            except Exception as e:
+                gone = getattr(e, "status", None) == 404
+                cleaned.append(f"blaxel {kind}/{name}: {'not there' if gone else f'DELETE FAILED ({e})'}")
+        if secondary:
+            for kind, name in primary:
+                if kind != "sandboxes":
+                    continue
+                deadline = time.time() + 120
+                while time.time() < deadline:
+                    try:
+                        sb_obj = ms.request("GET", f"{API}/sandboxes/{name}", H, timeout=30)
+                        if str((sb_obj or {}).get("status", "")).upper() in ("TERMINATED", "DELETED"):
+                            break
+                    except ms.HTTPError as e:
+                        if e.status == 404:
+                            break
+                    except Exception:
+                        break
+                    time.sleep(3)
+        for kind, name in secondary:
+            for _ in range(10):
+                try:
+                    ms.request("DELETE", f"{API}/{kind}/{name}", H, timeout=60)
+                    cleaned.append(f"blaxel {kind}/{name}: deleted")
+                    break
+                except Exception as e:
+                    if getattr(e, "status", None) == 404:
+                        cleaned.append(f"blaxel {kind}/{name}: not there")
+                        break
+                    time.sleep(5)
+            else:
+                cleaned.append(f"blaxel {kind}/{name}: DELETE FAILED")
     if TMP_HOME and TMP_HOME.exists():
         shutil.rmtree(TMP_HOME, ignore_errors=True)
     result["cleanup"] = cleaned

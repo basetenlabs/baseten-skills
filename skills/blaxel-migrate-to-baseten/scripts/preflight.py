@@ -1049,8 +1049,10 @@ def yaml_block(doc: str, key: str) -> str:
         if m:
             base_indent = len(m.group(1))
             inline = m.group(2).strip()
-            if inline and not inline.startswith("#"):
+            has_inline = bool(inline and not inline.startswith("#"))
+            if has_inline:
                 out.append(inline)
+            same_indent_seq = False
             i += 1
             while i < len(lines):
                 raw = lines[i]
@@ -1059,7 +1061,15 @@ def yaml_block(doc: str, key: str) -> str:
                     i += 1
                     continue
                 indent = len(raw) - len(raw.lstrip(" "))
-                if indent <= base_indent:
+                is_seq_item = stripped == "-" or stripped.startswith("- ") or stripped.startswith("-\t")
+                if indent < base_indent:
+                    break
+                if indent == base_indent:
+                    if not has_inline and is_seq_item and (not out or same_indent_seq):
+                        same_indent_seq = True
+                        out.append(raw)
+                        i += 1
+                        continue
                     break
                 out.append(raw)
                 i += 1
