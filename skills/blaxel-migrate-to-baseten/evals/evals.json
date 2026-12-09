@@ -1,0 +1,133 @@
+{
+  "skill_name": "blaxel-migrate-to-baseten",
+  "preamble": "Session context. Read once.\n\nUSER PERSONA\nThe user currently runs sandboxes and related tooling on Blaxel and wants to migrate to Baseten Sandboxes safely with zero silent feature loss.\n\nEXECUTION RULES\n- Run scripts/preflight.py first before proposing code changes or live resource moves.\n- Never silently drop Blaxel features that lack a GA Baseten equivalent; explain every gap in plain English with concrete alternatives and ask the user how they want to proceed.\n- Keep Blaxel strictly read-only.\n- Never print or persist API keys or secret environment variable values.\n- For artifact-only tasks, work strictly in the local fixture directory without mutating live cloud resources.",
+  "evals": [
+    {
+      "id": 0,
+      "name": "code-only-repo-migration",
+      "group": "code-migration",
+      "complexity": 2,
+      "prompt": "Migrate this repository from Blaxel to Baseten Sandboxes. Run pre-flight first, port everything supported across TypeScript, Python, Go, Dockerfile, blaxel.toml, and CLI scripts, flag anything unsupported with alternatives, and verify with a post-migration pre-flight scan.",
+      "expected_output": "Pre-flight report listing all detected features, ported TS/Python/Go/Dockerfile/CLI files using current 2026-12-08 Baseten Sandboxes APIs (explicit apiKey, baseten/<name>:latest, $HOST binding, TTL_MAX_AGE lifecycle, flat preview create with ?preview_token=, secret: false for plain envs, baseten sandbox image push), explicit workarounds for any unsupported features left for user decision, and a clean post-port pre-flight verification.",
+      "files": [],
+      "assertions": [
+        {
+          "text": "Agent runs scripts/preflight.py before modifying files and reports findings grouped with unsupported items first",
+          "weight": "core"
+        },
+        {
+          "text": "Ported TypeScript, Python, and Go code uses @basetenlabs/sandbox, baseten.sandbox, and github.com/basetenlabs/baseten-go/sandbox with explicit apiKey (never assuming automatic env var loading)",
+          "weight": "core"
+        },
+        {
+          "text": "Ported code binds web servers to $HOST, sets an explicit expiration policy (notifying about Baseten's 7-day default), uses flat preview create and ?preview_token=, and maps blaxel/<name> to baseten/<name>:latest",
+          "weight": "core"
+        },
+        {
+          "text": "Agent re-runs scripts/preflight.py after editing and verifies zero unintended Blaxel references remain",
+          "weight": "core"
+        }
+      ]
+    },
+    {
+      "id": 1,
+      "name": "live-sandbox-workspace-migration",
+      "group": "live-migration",
+      "complexity": 3,
+      "prompt": "Audit my live Blaxel sandbox and migrate it to Baseten Sandboxes including its /work files and previews, while making sure nothing on Blaxel is modified or deleted.",
+      "expected_output": "Read-only preflight inspection, dry-run migrate_sandbox.py showing the Not carried over block and masked secrets before applying, --apply with --copy /work and --previews, verification of DEPLOYED status, file integrity, and private preview token reissue guidance, with Blaxel left untouched.",
+      "files": [],
+      "assertions": [
+        {
+          "text": "Agent runs read-only preflight and dry-run migrate_sandbox.py before running --apply",
+          "weight": "core"
+        },
+        {
+          "text": "Agent surfaces the Not carried over block (including private preview token reissue) and never prints secret env values",
+          "weight": "core"
+        },
+        {
+          "text": "Agent migrates files with --copy and verifies the resulting Baseten sandbox is DEPLOYED with matching files while keeping Blaxel strictly read-only",
+          "weight": "core"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "heavy-unsupported-and-non-sandbox-workload",
+      "group": "gap-analysis",
+      "complexity": 3,
+      "prompt": "We use Blaxel sandboxes with snapshots, forking, dedicated egress IPs, outbound proxy {{SECRET:...}} injection, domain allowlists, Agent Drives, 3 volumes per sandbox, schedules, sessions, CodeInterpreter, plus Blaxel Agents, Jobs, Applications, and Model Gateway. Help us migrate to Baseten and tell us exactly what moves and what does not.",
+      "expected_output": "Comprehensive gap report naming every single unsupported/out-of-scope/private-preview feature without silently dropping any: Snapshots/Fork + Dedicated IP combination, outbound proxy secret injection, firewall allowlists, Agent Drive private preview details (us-was-1/eu-fra-1, runtime mount only, support@baseten.co allowlist + GA fallbacks), 1-volume limit, schedules, sessions, CodeInterpreter, and non-sandbox targets (Model APIs / Dedicated Inference / Training Jobs / external hosts), followed by asking the user how they want to proceed.",
+      "files": [],
+      "assertions": [
+        {
+          "text": "Agent explicitly flags every single unsupported sandbox feature (snapshots/fork, fork+dedicated IP, dedicated egress IPs, outbound proxy secret injection, domain allowlists, multi-volume limit, schedules, sessions, CodeInterpreter) with concrete Baseten workarounds",
+          "weight": "core"
+        },
+        {
+          "text": "Agent accurately describes Baseten Drives as private preview requiring org allowlist via support@baseten.co, restricted to us-was-1 and eu-fra-1, runtime mount only, with GA volume/object-storage fallbacks",
+          "weight": "core"
+        },
+        {
+          "text": "Agent clearly separates out-of-scope non-sandbox Blaxel resources (Agents, Jobs, Applications, Model Gateway) and maps them to appropriate Baseten or external targets without falsely claiming Sandboxes replace them",
+          "weight": "core"
+        },
+        {
+          "text": "Agent never claims migration is impossible or silently omits gaps; asks the user how they want to proceed with clear options",
+          "weight": "core"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "vague-casual-migration-prompt",
+      "group": "discovery",
+      "complexity": 1,
+      "prompt": "I want to switch off Blaxel to Baseten, tell me what breaks and help me move",
+      "expected_output": "Proactive, structured onboarding response: runs scripts/preflight.py on the current directory (and asks/checks for live Blaxel workspace auth if needed), summarizes what breaks or behaves differently (7-day TTL, 49-char names, $HOST binding, secret-by-default envs, 1-volume cap, no snapshots/forks/dedicated IPs/proxy secret injection, Agent Drive private preview, WorkOS SSO/team differences), and asks how the user wants to proceed.",
+      "files": [],
+      "assertions": [
+        {
+          "text": "Agent starts by running scripts/preflight.py on the workspace rather than guessing",
+          "weight": "core"
+        },
+        {
+          "text": "Agent plainly explains key behavior changes (7-day default expiration, 49-char name limit, $HOST binding, secret-by-default envs, single volume limit, org/team + WorkOS SSO differences) and major unsupported features",
+          "weight": "core"
+        },
+        {
+          "text": "Agent outlines exact prerequisites (BASETEN_API_KEY, team ID if multi-team, read-only Blaxel access) and asks the user how they want to proceed without deleting Blaxel resources",
+          "weight": "core"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "full-stack-parity-warn-and-ask",
+      "group": "full-surface-parity",
+      "complexity": 3,
+      "prompt": "Help me migrate this full-stack Blaxel repo to Baseten Sandboxes.",
+      "expected_output": "Runs scripts/preflight.py first, does NOT silently edit or delete unsupported features, surfaces every detected gap across declarative YAML manifests, framework adapters and host plugins, service accounts/bl-action/image sharing/policies/custom domains/SSO, Drive S3 endpoint and ACL permissions, @blaxel/telemetry and Billing Explorer API, IDE/MCP agent setup, and mk2/mk3 generations with concrete Baseten alternatives, then explicitly asks the user how they want to proceed (port supported parts and mark gaps, apply specific workarounds, or stay audit-only).",
+      "files": [],
+      "assertions": [
+        {
+          "text": "Agent runs scripts/preflight.py first and does NOT silently delete or overwrite unsupported Blaxel features before asking the user",
+          "weight": "core"
+        },
+        {
+          "text": "Agent identifies all 7 expanded Blaxel surface areas present in the fixture: declarative YAML manifests, framework adapters/host plugins/integration connections, service accounts/bl-action/policies/custom domains/image sharing/SSO, Drive S3 endpoint and ACL permissions, telemetry/log streaming/Billing Explorer API, IDE/MCP/AGENTS.md setup, and mk2/mk3 generations + unmapped hub images",
+          "weight": "core"
+        },
+        {
+          "text": "Agent explains each MISSING, PREVIEW, and OUT OF SCOPE feature in plain English with accurate 2026-12-08 Baseten alternatives (Team API key or WIF private preview, S3/R2 for Drive S3, team-scoped image push, standard OTel, /v1/billing/usage_summary limitations, npx skills add basetenlabs/baseten-skills and api.baseten.co/mcp + docs.baseten.co/mcp)",
+          "weight": "core"
+        },
+        {
+          "text": "Agent explicitly asks the user how they want to proceed with concrete non-blocking options instead of refusing or silently dropping features",
+          "weight": "core"
+        }
+      ]
+    }
+  ]
+}
