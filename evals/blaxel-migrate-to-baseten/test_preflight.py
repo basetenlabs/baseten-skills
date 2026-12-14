@@ -799,7 +799,11 @@ class BuildPlanAndSecurityTest(unittest.TestCase):
         self.assertEqual(len(skipped), 1)
         self.assertEqual(skipped[0]["name"], "auth-api")
         self.assertEqual(skipped[0]["masked_request_headers"], ["Authorization"])
-        dst = RT()
+        class EmptyDst(RT):
+            def processes(self):
+                return []
+
+        dst = EmptyDst()
         restarted = ms.restart_running_processes(src, dst)
         self.assertEqual(len(restarted), 2)
         self.assertEqual(dst.started[0].get("workingDir"), "/srv")
@@ -809,6 +813,37 @@ class BuildPlanAndSecurityTest(unittest.TestCase):
         self.assertIn("/blaxel", restarted[1].get("note", ""))
         self.assertIn("warning", restarted[0])
         self.assertIn("$HOST", restarted[0]["warning"])
+        rerun_dst = RT()
+        rerun = ms.restart_running_processes(src, rerun_dst)
+        self.assertEqual(rerun_dst.started, [])
+        self.assertEqual([(r["name"], r.get("already_running")) for r in rerun], [("web", True), ("worker", True)])
+
+        class HostSrc(RT):
+            def processes(self):
+                return [{"name": "web", "command": 'python3 -m http.server 3000 --bind "${HOST:-0.0.0.0}"', "status": "running"}]
+
+        host_restarted = ms.restart_running_processes(HostSrc(), EmptyDst())
+        self.assertNotIn("warning", host_restarted[0])
+
+    def test_unmapped_image_is_listed_as_not_carried_over(self):
+        plan = ms.build_plan(sandbox_json(image="blaxel/node-slim:latest"), plan_args())
+        self.assertIsNone(plan["payload"]["image"])
+        self.assertTrue(any(m.startswith("Image: blaxel/node-slim:latest") for m in plan["not_moved"]))
+        self.assertFalse(any(m.startswith("Image:") for m in ms.build_plan(sandbox_json(), plan_args())["not_moved"]))
+
+    def test_workspace_lists_prefix_schedules_and_mark_truncation(self):
+        api = FakeAPI({
+            "/drives": [{"metadata": {"name": f"d{i}"}} for i in range(6)],
+            "/schedules": [
+                {"metadata": {"name": "schedule-0"}, "sandboxName": "box-a"},
+                {"id": "schedule-0", "sandbox": "box-b", "type": "cron"},
+            ],
+        })
+        findings: dict = {}
+        pf.inspect_leftovers(api, findings)
+        self.assertEqual(findings["drives"].hits[0].detail, "6 drive(s): d0, d1, d2, d3, d4, ...")
+        self.assertEqual(findings["schedules"].hits[0].detail, "2 schedule(s): box-a/schedule-0, box-b/schedule-0")
+        self.assertEqual(pf.name_list(["a", "b"]), "a, b")
 
     def test_multipart_body_and_cli_preflight_idempotency(self):
         body, ctype = ms.multipart_body("file", "archive.tgz", b"abc123")

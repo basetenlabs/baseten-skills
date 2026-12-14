@@ -22,7 +22,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import preflight
 
-BASETEN_API = "https://api.baseten.co"
+BASETEN_API = os.environ.get("BASETEN_API_URL", "").strip().rstrip("/") or "https://api.baseten.co"
 DEFAULT_VOLUME_SIZE = 1024
 PART_SIZE = 4 * 1024 * 1024
 READY_TIMEOUT_S = 300
@@ -597,6 +597,7 @@ def build_plan(sb: dict, args, volume_sizes: dict | None = None, workspace: str 
         image, note = preflight.map_image(runtime.get("image") or "blaxel/base-image:latest")
         if not image:
             notes.append(note + "; or pass --image REF")
+            not_moved.append(f"Image: {note}; or pass --image REF")
     target_name = args.to or baseten_name(name)
     if args.to and not preflight.valid_baseten_name(args.to):
         errors.append(f"--to name '{args.to}' must be 1-49 chars matching ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
@@ -837,7 +838,7 @@ def not_carried_over(findings: dict, plan: dict, args, api, src) -> list[str]:
         except (RuntimeError, OSError):
             running = []
         if running:
-            out.append(f"Running processes ({', '.join(map(str, running[:5]))}): not started on Baseten without --restart-processes")
+            out.append(f"Running processes ({preflight.name_list(running)}): not started on Baseten without --restart-processes")
     return out
 
 
@@ -1066,6 +1067,7 @@ def recreate_previews(api, bt: Baseten, src_name: str, dst_name: str) -> list[di
 def restart_running_processes(src: Runtime, dst: Runtime) -> list[dict]:
     started = []
     dir_exists: dict[str, bool] = {}
+    running_dst = {q.get("name") for q in dst.processes() if str(q.get("status", "")).lower() == "running" and q.get("name")}
     for p in src.processes():
         if str(p.get("status", "")).lower() != "running":
             continue
@@ -1082,6 +1084,9 @@ def restart_running_processes(src: Runtime, dst: Runtime) -> list[dict]:
             body["timeout"] = 0
         if p.get("name"):
             body["name"] = p["name"]
+            if p["name"] in running_dst:
+                started.append({"name": p["name"], "command": cmd, "already_running": True})
+                continue
         wd = p.get("workingDir")
         dropped_wd = None
         if wd:
@@ -1096,7 +1101,7 @@ def restart_running_processes(src: Runtime, dst: Runtime) -> list[dict]:
         entry = {"name": res.get("name") or p.get("name"), "command": cmd, "pid": res.get("pid")}
         if dropped_wd:
             entry["note"] = f"source workingDir {dropped_wd} does not exist on Baseten; used sandbox default"
-        if "0.0.0.0" in cmd or "localhost" in cmd or "127.0.0.1" in cmd:
+        if ("0.0.0.0" in cmd or "localhost" in cmd or "127.0.0.1" in cmd) and "HOST" not in cmd:
             entry["warning"] = "command binds to 0.0.0.0 or localhost; verify preview reachability and prefer $HOST"
         started.append(entry)
     return started

@@ -12,7 +12,7 @@ Run the full offline suite from the repository root (Python 3 standard library o
 python3 evals/blaxel-migrate-to-baseten/test_preflight.py -v
 ```
 
-The 46 tests cover read-only Blaxel API enforcement, static code/YAML/Dockerfile/IDE/MCP/CLI scanning, live workspace
+The 55 tests cover read-only Blaxel API enforcement, static code/YAML/Dockerfile/IDE/MCP/CLI scanning, live workspace
 inspection logic, migration plan generation, secret redaction, archive verification, and error sanitization.
 
 ## Live end-to-end scenario matrix

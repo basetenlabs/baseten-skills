@@ -34,7 +34,8 @@ Load `references/api-mapping.md` when rewriting TypeScript, Python, Go, REST, CL
   `WORKSPACE_MANAGE_ALL` / full model access) for SDKs, REST, and scripts, or use Workload Identity Federation (private
   preview); run `baseten auth login` for CLI workflows. If you belong to more than one Baseten team, list teams with
   `baseten org team list` and pass `--team <TEAM_ID>` (CLI/scripts), `teamId` / `team_id` / `TeamID` (SDKs), or header
-  `X-Team-Id` (REST).
+  `X-Team-Id` (REST). `scripts/migrate_sandbox.py` calls `https://api.baseten.co` unless `BASETEN_API_URL` points it at
+  another Baseten API (for example a staging environment).
 - **Blaxel read-only access** (for live inspection or sandbox migration): either `bl login <WORKSPACE>` (active CLI
   token) or `BL_API_KEY` (or `BL_TOKEN`) + `BL_WORKSPACE`.
 - **No third-party Python dependencies**: `scripts/preflight.py` and `scripts/migrate_sandbox.py` use Python 3 standard

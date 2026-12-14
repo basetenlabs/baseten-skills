@@ -1672,7 +1672,7 @@ def inspect_sandbox(api, name: str, findings: dict[str, Finding]) -> dict:
     snaps = as_list(api.get(f"/sandboxes/{urllib.parse.quote(name)}/snapshots", optional=True))
     if snaps:
         snames = [str(s.get("name") or s.get("id") or "snapshot") for s in snaps if isinstance(s, dict)]
-        record(findings, "snapshots-fork", where, f"{len(snames)} snapshot(s): {', '.join(snames[:5])}")
+        record(findings, "snapshots-fork", where, f"{len(snames)} snapshot(s): {name_list(snames)}")
     finalize_derived_findings(findings)
     return sb
 
@@ -1682,6 +1682,11 @@ def is_default_blaxel_model(model: dict) -> bool:
     created_by = dig(model, "metadata", "createdBy", default=None)
     is_sandbox_trial = bool(dig(model, "spec", "sandbox", default=False))
     return is_sandbox_trial and (not created_by) and name.startswith("sandbox-")
+
+
+def name_list(names: list, limit: int = 5) -> str:
+    shown = ", ".join(map(str, names[:limit]))
+    return f"{shown}, ..." if len(names) > limit else shown
 
 
 def item_name(item: dict, fallback: str) -> str:
@@ -1717,7 +1722,7 @@ def inspect_leftovers(api, findings: dict[str, Finding], inspected_sandboxes: tu
                 names.append(n)
         if names:
             leftovers[kind] = names
-            record(findings, "other-blaxel", ws_where, f"{len(names)} {kind}(s): {', '.join(names[:5])}")
+            record(findings, "other-blaxel", ws_where, f"{len(names)} {kind}(s): {name_list(names)}")
     drives = as_list(api.get("/drives", optional=True))
     if drives:
         dnames = []
@@ -1734,18 +1739,18 @@ def inspect_leftovers(api, findings: dict[str, Finding], inspected_sandboxes: tu
                 s3_drives.append(dn)
         if dnames:
             leftovers["drives"] = dnames
-            record(findings, "drives", ws_where, f"{len(dnames)} drive(s): {', '.join(dnames[:5])}")
+            record(findings, "drives", ws_where, f"{len(dnames)} drive(s): {name_list(dnames)}")
         if perm_drives:
             leftovers["drive_permissions"] = perm_drives
-            record(findings, "drive-permissions", ws_where, f"ACL rules on drive(s): {', '.join(perm_drives[:5])}")
+            record(findings, "drive-permissions", ws_where, f"ACL rules on drive(s): {name_list(perm_drives)}")
         if s3_drives:
             leftovers["drive_s3"] = s3_drives
-            record(findings, "drive-s3", ws_where, f"s3Url active on drive(s): {', '.join(s3_drives[:5])}")
+            record(findings, "drive-s3", ws_where, f"s3Url active on drive(s): {name_list(s3_drives)}")
     vtemplates = as_list(api.get("/volume_templates", optional=True))
     if vtemplates:
         tnames = [item_name(t, "template") for t in vtemplates if isinstance(t, dict)]
         leftovers["volume_templates"] = tnames
-        record(findings, "volume-templates", ws_where, f"{len(tnames)} volume template(s): {', '.join(tnames[:5])}")
+        record(findings, "volume-templates", ws_where, f"{len(tnames)} volume template(s): {name_list(tnames)}")
     snaps = as_list(api.get("/snapshots", optional=True))
     if snaps:
         remaining = []
@@ -1758,56 +1763,57 @@ def inspect_leftovers(api, findings: dict[str, Finding], inspected_sandboxes: tu
             remaining.append(item_name(s, "snapshot"))
         if remaining:
             leftovers["snapshots"] = remaining
-            record(findings, "snapshots-fork", ws_where, f"{len(remaining)} snapshot(s): {', '.join(remaining[:5])}")
+            record(findings, "snapshots-fork", ws_where, f"{len(remaining)} snapshot(s): {name_list(remaining)}")
     vpcs = as_list(api.get("/vpcs", optional=True))
     if vpcs:
         vnames = [item_name(v, "vpc") for v in vpcs if isinstance(v, dict)]
         leftovers["vpcs"] = vnames
-        record(findings, "egress-ip", ws_where, f"{len(vnames)} VPC(s): {', '.join(vnames[:5])}")
+        record(findings, "egress-ip", ws_where, f"{len(vnames)} VPC(s): {name_list(vnames)}")
     for key, path, label in (("egress_gateways", "/egressgateways", "egress gateway"), ("egress_ips", "/egressips", "egress IP")):
         eitems = as_list(api.get(path, optional=True))
         if eitems:
             enames = [item_name(e, label) for e in eitems if isinstance(e, dict)]
             leftovers[key] = enames
-            record(findings, "egress-ip", ws_where, f"{len(enames)} {label}(s): {', '.join(enames[:5])}")
+            record(findings, "egress-ip", ws_where, f"{len(enames)} {label}(s): {name_list(enames)}")
     ws_scheds = as_list(api.get("/schedules", optional=True))
     if ws_scheds:
         snames = []
         for sc in ws_scheds:
             if not isinstance(sc, dict):
                 continue
-            sb_ref = sc.get("sandboxName") or dig(sc, "metadata", "sandbox", default="")
+            sb_ref = sc.get("sandboxName") or sc.get("sandbox") or dig(sc, "metadata", "sandbox", default="")
             if sb_ref and sb_ref in inspected_sandboxes:
                 continue
-            snames.append(item_name(sc, "schedule"))
+            sname = item_name(sc, "schedule")
+            snames.append(f"{sb_ref}/{sname}" if sb_ref else sname)
         if snames:
             leftovers["schedules"] = snames
-            record(findings, "schedules", ws_where, f"{len(snames)} schedule(s): {', '.join(snames[:5])}")
+            record(findings, "schedules", ws_where, f"{len(snames)} schedule(s): {name_list(snames)}")
     conns = as_list(api.get("/integrations/connections", optional=True))
     if conns:
         cnames = [item_name(c, "connection") for c in conns if isinstance(c, dict)]
         leftovers["integration_connections"] = cnames
-        record(findings, "integration-connections", ws_where, f"{len(cnames)} integration connection(s): {', '.join(cnames[:5])}")
+        record(findings, "integration-connections", ws_where, f"{len(cnames)} integration connection(s): {name_list(cnames)}")
     secrets_list = as_list(api.get("/secrets", optional=True))
     if secrets_list:
         sec_names = [item_name(s, "secret") for s in secrets_list if isinstance(s, dict)]
         leftovers["secrets"] = sec_names
-        record(findings, "workspace-secrets", ws_where, f"{len(sec_names)} workspace secret(s): {', '.join(sec_names[:5])}")
+        record(findings, "workspace-secrets", ws_where, f"{len(sec_names)} workspace secret(s): {name_list(sec_names)}")
     pols = as_list(api.get("/policies", optional=True))
     if pols:
         pnames = [item_name(p, "policy") for p in pols if isinstance(p, dict)]
         leftovers["policies"] = pnames
-        record(findings, "policies", ws_where, f"{len(pnames)} policy(ies): {', '.join(pnames[:5])}")
+        record(findings, "policies", ws_where, f"{len(pnames)} policy(ies): {name_list(pnames)}")
     domains = as_list(api.get("/customdomains", optional=True))
     if domains:
         dom_names = [item_name(d, "domain") for d in domains if isinstance(d, dict)]
         leftovers["custom_domains"] = dom_names
-        record(findings, "preview-domains", ws_where, f"{len(dom_names)} custom domain(s): {', '.join(dom_names[:5])}")
+        record(findings, "preview-domains", ws_where, f"{len(dom_names)} custom domain(s): {name_list(dom_names)}")
     sas = as_list(api.get("/service_accounts", optional=True))
     if sas:
         sa_names = [item_name(s, "service-account") for s in sas if isinstance(s, dict)]
         leftovers["service_accounts"] = sa_names
-        record(findings, "service-accounts", ws_where, f"{len(sa_names)} service account(s): {', '.join(sa_names[:5])}")
+        record(findings, "service-accounts", ws_where, f"{len(sa_names)} service account(s): {name_list(sa_names)}")
     pending_shares = as_list(api.get("/pending-image-shares", optional=True)) + as_list(
         api.get("/pending-image-shares?direction=outgoing", optional=True)
     )
@@ -1820,7 +1826,7 @@ def inspect_leftovers(api, findings: dict[str, Finding], inspected_sandboxes: tu
     share_items = [item_name(p, "share") for p in pending_shares if isinstance(p, dict)] + shared_imgs
     if share_items:
         leftovers["image_shares"] = share_items
-        record(findings, "image-sharing", ws_where, f"{len(share_items)} shared/pending image(s): {', '.join(share_items[:5])}")
+        record(findings, "image-sharing", ws_where, f"{len(share_items)} shared/pending image(s): {name_list(share_items)}")
     finalize_derived_findings(findings)
     return leftovers
 
