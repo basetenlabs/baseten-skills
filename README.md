@@ -48,6 +48,7 @@ npx add-mcp https://docs.baseten.co/mcp -n "baseten_docs" -g -y
 ```
 
 - `-g` installs globally. `-y` confirms installation for all detected agents.
+- To install a single skill instead of all skills in this repository, pass `--skill <name>` (for example `--skill baseten` or `--skill blaxel-migrate-to-baseten`).
 - If Claude Desktop is installed, `add-mcp` stops without configuring any agent, because Claude Desktop accepts
   remote servers only as connectors. Name the agents you use with `-a` instead, such as
   `npx add-mcp https://api.baseten.co/mcp -g -y -a claude-code -a cursor`. Run `npx add-mcp list-agents` for the
@@ -77,6 +78,24 @@ Install the [Truss CLI](https://docs.baseten.co/reference/cli/truss/overview) as
 After installation, follow your agent's instructions to reload its configuration. If your agent supports `/mcp` or `/mcps`, use that command to sign in to the backend server and check the MCP connections. The backend server acts as you. It works in your account's workspace and has your account's permissions.
 
 Ask your agent to explain Baseten documentation, create a deployment, or manage your workspace. Agents that support automatic skill selection can load the skill when needed. If your agent supports skill commands, you can also invoke `/baseten`.
+
+## Migrate from Blaxel to Baseten Sandboxes
+
+The [`blaxel-migrate-to-baseten` skill](skills/blaxel-migrate-to-baseten/) audits Blaxel codebases, `blaxel.toml` projects, declarative YAML manifests, IDE/MCP agent setups, and live Blaxel sandboxes read-only, surfaces unsupported or private-preview features with concrete alternatives before editing, rewrites supported SDK/CLI/config code, and migrates live sandboxes to Baseten Sandboxes.
+
+Install only the migration skill:
+
+```bash
+npx skills add basetenlabs/baseten-skills --skill blaxel-migrate-to-baseten -g -y
+```
+
+Remove it once your migration is complete:
+
+```bash
+npx skills remove blaxel-migrate-to-baseten -g -y
+```
+
+See the [migration evaluation and test guide](evals/blaxel-migrate-to-baseten/README.md) for the offline unit tests, live scenario matrix, and eval definitions.
 
 ## Evaluation results
 

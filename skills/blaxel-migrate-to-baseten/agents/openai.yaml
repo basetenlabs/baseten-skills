@@ -1,0 +1,6 @@
+interface:
+  display_name: "Blaxel to Baseten Sandboxes"
+  short_description: "Audit and migrate Blaxel repos, manifests, IDE/MCP configs, and live sandboxes to Baseten Sandboxes"
+  default_prompt: "Audit my Blaxel setup with preflight, warn in plain English about every unsupported or private-preview feature with concrete alternatives, ask how I want to proceed, and migrate supported parts to Baseten Sandboxes."
+policy:
+  allow_implicit_invocation: true
